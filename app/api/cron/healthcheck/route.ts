@@ -33,6 +33,20 @@ export async function GET(req: NextRequest) {
       error: null,
     });
 
+    // 危険なURLを自動で外したときは、要確認フラグとは別に必ず知らせる
+    if (summary.unsafe_removed > 0) {
+      try {
+        await sendPushToAdmins(admin, {
+          title: "🛡️ 危険なURLを自動で削除しました",
+          body: `${summary.unsafe_removed}件のイベントから危険なURLを外しました。正しい公式URLを入れ直してください。`,
+          url: "/admin/reviews",
+          tag: "healthcheck-unsafe",
+        });
+      } catch (e) {
+        console.warn("[healthcheck:push] failed", e);
+      }
+    }
+
     // 新しい要確認フラグが立ったら管理者に通知
     if (summary.new_flags > 0) {
       try {

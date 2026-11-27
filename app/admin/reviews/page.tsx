@@ -12,7 +12,12 @@ export const dynamic = "force-dynamic";
 
 type FlagStatus = "open" | "resolved" | "ignored";
 type FlagSeverity = "info" | "warning" | "critical";
-type FlagReason = "dead_link" | "date_mismatch" | "stale_soon" | "date_tbd";
+type FlagReason =
+  | "dead_link"
+  | "date_mismatch"
+  | "stale_soon"
+  | "date_tbd"
+  | "unsafe_link";
 
 type ReviewFlagRow = {
   id: string;
@@ -33,6 +38,7 @@ const REASON_LABELS: Record<FlagReason, string> = {
   date_mismatch: "📅 日付が公式と食い違う",
   stale_soon: "⏳ 開催間近なのに更新が古い",
   date_tbd: "❓ 日程未定",
+  unsafe_link: "🛡️ 危険なURLを自動削除",
 };
 
 const SEVERITY_META: Record<
@@ -140,7 +146,11 @@ export default async function AdminReviewsPage() {
 function FlagCard({ flag, muted }: { flag: ReviewFlagRow; muted?: boolean }) {
   const sev = SEVERITY_META[flag.severity];
   const title = flag.events?.title ?? "(削除されたイベント)";
-  const officialUrl = flag.detected_url ?? flag.events?.official_url ?? null;
+  // 危険と判定した URL はリンクにしない (元URLは detail に文字で残っている)
+  const officialUrl =
+    flag.reason === "unsafe_link"
+      ? null
+      : (flag.detected_url ?? flag.events?.official_url) || null;
 
   return (
     <div

@@ -4,6 +4,7 @@ import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { createAdminClient } from "@/utils/supabase/admin";
 import { requireAdmin } from "@/lib/admin";
+import { checkUrlStatic } from "@/lib/unsafe-url";
 
 // 管理者がイベント詳細ページからアフィリエイトリンクを登録/解除する。
 // 空文字を渡すと解除 (NULL) になり、チケットボタンは通常の ticket_url に戻る。
@@ -19,6 +20,9 @@ export async function setAffiliateUrl(
     }
     if (trimmed.length > 1000) {
       return { ok: false, message: "URLが長すぎます (1000文字以内)。" };
+    }
+    if (checkUrlStatic(trimmed).unsafe) {
+      return { ok: false, message: "このURLは安全でない可能性があるため登録できません。" };
     }
   }
   const admin = createAdminClient();

@@ -7,6 +7,7 @@ import { createAdminClient } from "@/utils/supabase/admin";
 import { isEventCategory } from "@/lib/events";
 import { jstLocalToIso } from "@/lib/datetime";
 import { extractEventFromUrl } from "@/lib/extract-event";
+import { checkUrlStatic } from "@/lib/unsafe-url";
 
 const MAX_URLS = 20;
 
@@ -105,6 +106,10 @@ export async function publishBulkEvents(
     const officialUrl = d.official_url.trim();
     if (!/^https?:\/\//i.test(officialUrl)) {
       errors.push({ label, message: "公式URLが不正" });
+      continue;
+    }
+    if (checkUrlStatic(officialUrl).unsafe) {
+      errors.push({ label, message: "公式URLが安全でない可能性があるため登録不可" });
       continue;
     }
     rows.push({

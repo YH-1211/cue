@@ -3,6 +3,8 @@
 //   - date_mismatch: 公式ページの JSON-LD (schema.org Event.startDate) と DB の日付が食い違う
 //   - stale_soon:    開催が近い (14日以内) のに最終確認が古い (30日以上)
 //   - date_tbd:      日程未定 (starts_at が null)
+//   - unsafe_link:   公式/チケットURLが危険 (乗っ取り・既知の危険ドメイン等)。
+//                    これだけは検出した時点で URL を自動で外す (利用者を危険なページへ飛ばさないため)
 // を検出し event_review_flags テーブルへ同期する。
 //
 // 完全自動で拾えるのは「機械的に確実な」ものだけ (死活・構造化データの日付ズレ)。
@@ -11,6 +13,7 @@
 
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { jstParts } from "@/lib/datetime";
+import { checkPageContent, checkUrlStatic } from "@/lib/unsafe-url";
 
 const USER_AGENT = "CueBot/1.0 (+https://queevent.com)";
 
@@ -31,7 +34,26 @@ const RETRY_DELAY_MS = 1500;
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-export type FlagReason = "dead_link" | "date_mismatch" | "stale_soon" | "date_tbd";
+export type FlagReason =
+  | "dead_link"
+  | "date_mismatch"
+  | "stale_soon"
+  | "date_tbd"
+  | "unsafe_link";
+
+// 自動では resolved にしない理由。unsafe_link は URL を外した時点で再検出されなくなるが、
+// 正しい公式URLを入れ直すまでは管理者に見てもらう必要がある。
+const MANUAL_RESOLVE_REASONS: FlagReason[] = ["unsafe_link"];
+
+type UrlField = "official_url" | "ticket_url" | "affiliate_url";
+
+export type RemovedUrl = {
+  event_id: string;
+  title: string;
+  field: UrlField;
+  url: string;
+  reason: string;
+};
 export type FlagSeverity = "info" | "warning" | "critical";
 
 type DetectedFlag = {
@@ -49,6 +71,8 @@ type EventRow = {
   ends_at: string | null;
   effective_end: string | null;
   official_url: string | null;
+  ticket_url: string | null;
+  affiliate_url: string | null;
   updated_at: string;
   verified_at: string | null;
 };
@@ -61,6 +85,8 @@ export type HealthcheckSummary = {
   date_mismatch: number;
   stale_soon: number;
   date_tbd: number;
+  unsafe_removed: number;
+  removed_urls: RemovedUrl[];
   new_flags: number;
   reopened_flags: number;
   resolved_flags: number;
@@ -92,7 +118,7 @@ async function mapWithConcurrency<T, R>(
 }
 
 type ProbeResult =
-  | { ok: true; html: string | null }
+  | { ok: true; html: string | null; finalUrl: string }
   | { ok: false; status: number; label: string };
 
 // official_url を1回 GET して、到達性と (取れれば) HTML 先頭を返す。
@@ -113,11 +139,12 @@ async function probeOnce(pageUrl: string): Promise<ProbeResult> {
 
     // 構造化データ照合のため head + 本文先頭 128KB を読む (HTML のときだけ)
     const type = res.headers.get("content-type") ?? "";
+    const finalUrl = res.url || pageUrl;
     if (!type.includes("text/html") && !type.includes("xhtml")) {
-      return { ok: true, html: null };
+      return { ok: true, html: null, finalUrl };
     }
     const reader = res.body?.getReader();
-    if (!reader) return { ok: true, html: null };
+    if (!reader) return { ok: true, html: null, finalUrl };
     const decoder = new TextDecoder("utf-8");
     let html = "";
     const MAX = 128 * 1024;
@@ -131,7 +158,7 @@ async function probeOnce(pageUrl: string): Promise<ProbeResult> {
     } catch {
       // ignore
     }
-    return { ok: true, html };
+    return { ok: true, html, finalUrl };
   } catch (e) {
     clearTimeout(timer);
     const aborted = e instanceof Error && e.name === "AbortError";
@@ -196,7 +223,7 @@ export async function runHealthcheck(admin: SupabaseClient): Promise<Healthcheck
   const { data, error } = await admin
     .from("events")
     .select(
-      "id, title, starts_at, ends_at, effective_end, official_url, updated_at, verified_at"
+      "id, title, starts_at, ends_at, effective_end, official_url, ticket_url, affiliate_url, updated_at, verified_at"
     )
     .or(`effective_end.gte.${nowIso},effective_end.is.null`)
     .order("starts_at", { ascending: true, nullsFirst: false });
@@ -205,6 +232,21 @@ export async function runHealthcheck(admin: SupabaseClient): Promise<Healthcheck
   const events = (data ?? []) as EventRow[];
 
   const detected: DetectedFlag[] = [];
+  const unsafe: RemovedUrl[] = [];
+  const markUnsafe = (ev: EventRow, field: UrlField, url: string, reason: string) => {
+    if (unsafe.some((u) => u.event_id === ev.id && u.field === field)) return;
+    unsafe.push({ event_id: ev.id, title: ev.title, field, url, reason });
+  };
+
+  // 0) URL の文字列だけで分かる危険 (既知の危険ドメイン等)。全イベント・全URL欄が対象
+  for (const ev of events) {
+    for (const field of ["official_url", "ticket_url", "affiliate_url"] as const) {
+      const url = ev[field];
+      if (!url) continue;
+      const v = checkUrlStatic(url);
+      if (v.unsafe) markUnsafe(ev, field, url, v.reason);
+    }
+  }
 
   // 1) fetch 不要の判定 (date_tbd)
   for (const ev of events) {
@@ -222,6 +264,7 @@ export async function runHealthcheck(admin: SupabaseClient): Promise<Healthcheck
   // 2) official_url を持ち、開催が近い/中期のイベントだけ fetch 照合する
   const toFetch = events.filter((ev) => {
     if (!ev.official_url) return false;
+    if (unsafe.some((u) => u.event_id === ev.id && u.field === "official_url")) return false;
     if (!ev.starts_at) return true; // 日程未定でもURL死活は見たい
     const startMs = Date.parse(ev.starts_at);
     if (Number.isNaN(startMs)) return true;
@@ -245,6 +288,15 @@ export async function runHealthcheck(admin: SupabaseClient): Promise<Healthcheck
       return;
     }
     linksOk += 1;
+
+    // 乗っ取り等で中身が危険なページに変わっていないか
+    if (probe.html) {
+      const v = checkPageContent(probe.finalUrl, probe.html);
+      if (v.unsafe) {
+        markUnsafe(ev, "official_url", ev.official_url as string, v.reason);
+        return;
+      }
+    }
 
     // 構造化データの開始日と DB の日付を照合
     if (probe.html && ev.starts_at) {
@@ -290,7 +342,33 @@ export async function runHealthcheck(admin: SupabaseClient): Promise<Healthcheck
     }
   }
 
-  // 4) DB へ同期 (upsert + open のまま未検出のものを自動 resolved に)
+  // 4) 危険なURLを外す。official_url は NOT NULL なので空文字にする (表示側は空を「リンク無し」として扱う)
+  for (const u of unsafe) {
+    const { error: updErr } = await admin
+      .from("events")
+      .update({ [u.field]: u.field === "official_url" ? "" : null })
+      .eq("id", u.event_id);
+    if (updErr) {
+      console.warn("[healthcheck:unsafe] URL の削除に失敗", u.event_id, updErr.message);
+      continue;
+    }
+    const detail = `危険なURLを自動で削除 (${u.field}): ${u.reason} / 元URL: ${u.url}`;
+    // フラグは 1イベント1理由で1行なので、同じイベントの複数欄はまとめる
+    const same = detected.find((d) => d.reason === "unsafe_link" && d.eventId === u.event_id);
+    if (same) {
+      same.detail = `${same.detail}\n${detail}`;
+      continue;
+    }
+    detected.push({
+      eventId: u.event_id,
+      reason: "unsafe_link",
+      severity: "critical",
+      detail,
+      detectedUrl: u.url,
+    });
+  }
+
+  // 5) DB へ同期 (upsert + open のまま未検出のものを自動 resolved に)
   const sync = await syncFlags(admin, detected);
 
   const count = (r: FlagReason) => detected.filter((d) => d.reason === r).length;
@@ -302,6 +380,10 @@ export async function runHealthcheck(admin: SupabaseClient): Promise<Healthcheck
     date_mismatch: count("date_mismatch"),
     stale_soon: count("stale_soon"),
     date_tbd: count("date_tbd"),
+    unsafe_removed: count("unsafe_link"),
+    removed_urls: unsafe.filter((u) =>
+      detected.some((d) => d.reason === "unsafe_link" && d.eventId === u.event_id)
+    ),
     new_flags: sync.newFlags,
     reopened_flags: sync.reopenedFlags,
     resolved_flags: sync.resolvedFlags,
@@ -341,7 +423,7 @@ async function syncFlags(
     const prev = byKey.get(key);
     if (!prev) {
       // 新規
-      await admin.from("event_review_flags").insert({
+      const { error: insErr } = await admin.from("event_review_flags").insert({
         event_id: d.eventId,
         reason: d.reason,
         severity: d.severity,
@@ -351,6 +433,7 @@ async function syncFlags(
         first_seen_at: nowIso,
         last_seen_at: nowIso,
       });
+      if (insErr) console.warn("[healthcheck:flag] insert failed", d.reason, insErr.message);
       newFlags += 1;
     } else if (prev.status === "ignored") {
       // 「無視」中のフラグは基本そっとしておくが、以下のときは open に戻して再確認を促す:
@@ -407,6 +490,7 @@ async function syncFlags(
   const toResolve = existing.filter(
     (f) =>
       (f.status === "open" || f.status === "ignored") &&
+      !MANUAL_RESOLVE_REASONS.includes(f.reason) &&
       !detectedKeys.has(`${f.event_id}:${f.reason}`)
   );
   if (toResolve.length > 0) {

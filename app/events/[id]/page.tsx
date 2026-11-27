@@ -137,7 +137,7 @@ function buildEventJsonLd(e: EventDetail): Record<string, unknown> | null {
       price: 0,
       priceCurrency: "JPY",
       availability: "https://schema.org/InStock",
-      url: e.ticket_url || e.official_url,
+      url: e.ticket_url || e.official_url || undefined,
     };
   } else if (e.ticket_url) {
     jsonLd.offers = {
@@ -580,7 +580,7 @@ export default async function EventDetailPage({
           >
             公式サイト (終了)
           </span>
-        ) : (
+        ) : event.official_url ? (
           <TrackedLink
             eventId={event.id}
             kind="official_click"
@@ -589,7 +589,7 @@ export default async function EventDetailPage({
           >
             公式サイトへ
           </TrackedLink>
-        )}
+        ) : null}
         {ticketHref &&
           (ticketSaleEnded || isExpired ? (
             <span

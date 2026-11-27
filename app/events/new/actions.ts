@@ -7,6 +7,7 @@ import { isEventCategory } from "@/lib/events";
 import { jstLocalToIso } from "@/lib/datetime";
 import { extractEventFromUrl } from "@/lib/extract-event";
 import { isBanned } from "@/lib/moderation";
+import { checkUrlStatic } from "@/lib/unsafe-url";
 import { checkActionRateLimit, RATE_LIMIT_MESSAGE } from "@/lib/rate-limit";
 import type { FetchUrlResult } from "@/components/events/event-form";
 
@@ -188,6 +189,13 @@ export async function submitEvent(
     return {
       status: "error",
       message: "公式URLは http(s):// から始まる正しいURLを入力してください。",
+      values,
+    };
+  }
+  if (checkUrlStatic(officialUrl).unsafe) {
+    return {
+      status: "error",
+      message: "この公式URLは安全でない可能性があるため登録できません。別のURLを入力してください。",
       values,
     };
   }

@@ -97,7 +97,7 @@ export async function GET(
     foldLine(`SUMMARY:${escapeIcs(data.title)}`),
     location ? foldLine(`LOCATION:${escapeIcs(location)}`) : "",
     description ? foldLine(`DESCRIPTION:${escapeIcs(description)}`) : "",
-    foldLine(`URL:${data.official_url}`),
+    data.official_url ? foldLine(`URL:${data.official_url}`) : "",
     "END:VEVENT",
     "END:VCALENDAR",
   ].filter(Boolean);

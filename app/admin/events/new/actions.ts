@@ -7,6 +7,7 @@ import { createAdminClient } from "@/utils/supabase/admin";
 import { isEventCategory } from "@/lib/events";
 import { jstLocalToIso } from "@/lib/datetime";
 import { extractEventFromUrl } from "@/lib/extract-event";
+import { checkUrlStatic } from "@/lib/unsafe-url";
 import type {
   EventFormState,
   FetchUrlResult,
@@ -146,6 +147,13 @@ export async function createEventByAdmin(
     return {
       status: "error",
       message: "公式URLは http(s):// から始まる正しいURLを入力してください。",
+      values,
+    };
+  }
+  if (checkUrlStatic(officialUrl).unsafe) {
+    return {
+      status: "error",
+      message: "この公式URLは安全でない可能性があるため登録できません。別のURLを入力してください。",
       values,
     };
   }
