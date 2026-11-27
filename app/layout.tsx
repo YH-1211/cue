@@ -21,13 +21,44 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
+// 「東京限定」に読めないよう地域は「関東」を主語にし、検索で拾われるよう都県名を括弧で添える。
 const DESCRIPTION =
-  "アート・音楽・舞台・祭り・季節のイベントを、まとめてチェック。気になる予定を見つけて、保存できるイベント発見アプリ。";
+  "関東（東京・神奈川・埼玉・千葉）のアート・音楽・舞台・祭り・季節のイベントを、まとめてチェック。気になる予定を見つけて、保存できるイベント発見アプリ。";
+
+// 検索エンジン向けの「サイトの名刺」。Que はスペイン語の単語や同名の店・会社と紛れやすいので、
+// 読み方とドメイン名を別名として渡し、サイト名として認識してもらう。
+// Google はトップページのものを使う（ほかのページに出ていても無視されるだけで害はない）。
+const SITE_JSON_LD = {
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": `${SITE.url}/#website`,
+      name: SITE.name,
+      alternateName: ["Que（キュー）", "キュー", "queevent"],
+      url: `${SITE.url}/`,
+      description: DESCRIPTION,
+      inLanguage: "ja",
+      publisher: { "@id": `${SITE.url}/#organization` },
+    },
+    {
+      "@type": "Organization",
+      "@id": `${SITE.url}/#organization`,
+      name: SITE.name,
+      url: `${SITE.url}/`,
+      logo: `${SITE.url}/icon-512.png`,
+      // 公式アカウント。増えたらここに足す（QR 用の追跡パラメータは付けない）
+      sameAs: ["https://www.instagram.com/que.event/"],
+    },
+  ],
+};
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE.url),
+  // 検索結果に出るタイトル。「Que」だけだと同名の店や単語に埋もれるので、読み方と中身を添える。
+  // SNS シェア用の og/twitter タイトルはキャッチコピーのまま残す。
   title: {
-    default: "Que — 行きたいが、見つかる。",
+    default: "Que（キュー）｜関東のイベント発見アプリ",
     template: "%s | Que",
   },
   description: DESCRIPTION,
@@ -123,6 +154,12 @@ export default async function RootLayout({
         <script
           dangerouslySetInnerHTML={{
             __html: buildThemeInit(serverTheme, serverAccent),
+          }}
+        />
+        <script
+          type="application/ld+json"
+          dangerouslySetInnerHTML={{
+            __html: JSON.stringify(SITE_JSON_LD).replace(/</g, "\\u003c"),
           }}
         />
       </head>

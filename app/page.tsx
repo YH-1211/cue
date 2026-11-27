@@ -175,7 +175,9 @@ export default async function Home() {
               Que
             </h1>
             <p className="max-w-md text-lg font-medium text-foreground sm:text-xl">
-              気になるイベントを、まとめてチェック。
+              {/* 幅が足りないとき「チェッ/ク。」で割れないよう、読点で折り返させる */}
+              <span className="inline-block">関東の気になるイベントを、</span>
+              <span className="inline-block">まとめてチェック。</span>
             </p>
             {typeof totalCount === "number" && (
               <p className="text-sm text-muted-foreground">

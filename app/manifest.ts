@@ -2,10 +2,10 @@ import type { MetadataRoute } from "next";
 
 export default function manifest(): MetadataRoute.Manifest {
   return {
-    name: "Que — 行きたいが、見つかる。",
+    name: "Que（キュー）｜関東のイベント発見アプリ",
     short_name: "Que",
     description:
-      "アート・音楽・舞台・祭り・季節のイベントを、まとめてチェック。気になる予定を見つけて、保存できるイベント発見アプリ。",
+      "関東（東京・神奈川・埼玉・千葉）のアート・音楽・舞台・祭り・季節のイベントを、まとめてチェック。気になる予定を見つけて、保存できるイベント発見アプリ。",
     start_url: "/",
     scope: "/",
     display: "standalone",
