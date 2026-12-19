@@ -5,7 +5,6 @@ import { createClient } from "@/utils/supabase/server";
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { EventCover } from "@/components/event-cover";
 import { EventLocationMap } from "@/components/event-location-map";
@@ -15,15 +14,29 @@ import { TrackView, TrackedLink, LineShareButton } from "./track";
 import { AdminDeleteButton } from "./admin-delete-button";
 import { AdminAffiliateForm } from "./admin-affiliate-form";
 import { BackButton } from "@/components/back-button";
+import type { EventListItem } from "@/components/event-card";
+import { LinkPills } from "@/components/landing-links";
+import { RelatedEvents } from "@/components/related-events";
 import { isAdmin } from "@/lib/admin";
 import {
   CATEGORY_LABELS,
+  categoriesUnderParent,
   categoryBadgeClass,
   formatEventDate,
   formatEventDateTime,
+  parentOf,
   type EventCategory,
 } from "@/lib/events";
-import { startOfTodayJstIso, isEventExpired } from "@/lib/datetime";
+import { isEventExpired, jstParts } from "@/lib/datetime";
+import {
+  EVENT_LIST_COLUMNS,
+  areaLabel,
+  isKnownArea,
+  listCutoffIso,
+  monthLabel,
+  monthSlugOf,
+} from "@/lib/landing";
+import { pickRelatedEvents } from "@/lib/related-events";
 import { SITE } from "@/lib/site";
 
 type ReportPhoto = {
@@ -327,51 +340,65 @@ export default async function EventDetailPage({
   const ticketHref = event.affiliate_url || event.ticket_url;
   const isAffiliate = !!event.affiliate_url;
 
-  // 関連イベント (同カテゴリ + 同エリア優先 / 未来 / 自身を除く)
-  type RelatedRow = {
-    id: string;
-    title: string;
-    starts_at: string;
-    area: string | null;
-    cover_image_url: string | null;
-    category: EventCategory;
-    has_food_stalls: boolean | null;
-  };
-  let related: RelatedRow[] = [];
-  if (event.approved && !isPast) {
-    const nowIso = startOfTodayJstIso(now);
-    let relQ = supabase
-      .from("events")
-      .select("id, title, starts_at, area, cover_image_url, category, has_food_stalls")
-      .eq("approved", true)
-      .neq("id", event.id)
-      .eq("category", event.category)
-      .gte("starts_at", nowIso)
-      .order("starts_at", { ascending: true })
-      .limit(6);
-    if (event.area) {
-      // エリアが分かるときは同エリア優先
-      relQ = relQ.eq("area", event.area);
-    }
-    const { data: relData } = await relQ;
-    related = (relData ?? []) as RelatedRow[];
-
-    // 同エリアで足りなければ、同カテゴリの他エリアでも補完
-    if (event.area && related.length < 6) {
-      const need = 6 - related.length;
-      const { data: more } = await supabase
+  // ほかのイベント (同ジャンル / 同エリア)。終わったイベントのページにも検索から人が来るので、
+  // 過去のイベントでも「今行けるもの」を出して行き止まりにしない。
+  let related: ReturnType<typeof pickRelatedEvents> = { genre: [], area: [] };
+  if (event.approved) {
+    const listing = () =>
+      supabase
         .from("events")
-        .select("id, title, starts_at, area, cover_image_url, category, has_food_stalls")
+        .select(EVENT_LIST_COLUMNS)
         .eq("approved", true)
         .neq("id", event.id)
-        .eq("category", event.category)
-        .neq("area", event.area)
-        .gte("starts_at", nowIso)
-        .order("starts_at", { ascending: true })
-        .limit(need);
-      related = [...related, ...((more ?? []) as RelatedRow[])];
-    }
+        .gte("effective_end", listCutoffIso(now))
+        .order("effective_end", { ascending: true })
+        .limit(100);
+    const [byGenre, byArea] = await Promise.all([
+      listing().in("category", categoriesUnderParent(parentOf(event.category))),
+      event.area ? listing().eq("area", event.area) : null,
+    ]);
+    related = pickRelatedEvents(
+      event,
+      (byGenre.data ?? []) as EventListItem[],
+      (byArea?.data ?? []) as EventListItem[],
+      { now }
+    );
   }
+
+  // 一覧ページへのリンク。開催中・終了済みなら「今月」、これからなら開催月を指す。
+  const listMonth = jstParts(
+    event.starts_at && new Date(event.starts_at) > now
+      ? new Date(event.starts_at)
+      : now
+  );
+  const monthSlug = { year: listMonth.year, month: listMonth.month + 1 };
+  const parentCategory = parentOf(event.category);
+  const listLinks = [
+    ...(event.area && isKnownArea(event.area)
+      ? [
+          {
+            href: `/events/area/${encodeURIComponent(event.area)}`,
+            text: `${areaLabel(event.area)}のイベント`,
+          },
+        ]
+      : []),
+    {
+      href: `/events/category/${event.category}`,
+      text: `${CATEGORY_LABELS[event.category]}の一覧`,
+    },
+    ...(parentCategory !== event.category
+      ? [
+          {
+            href: `/events/category/${parentCategory}`,
+            text: `${CATEGORY_LABELS[parentCategory]}の一覧`,
+          },
+        ]
+      : []),
+    {
+      href: `/events/month/${monthSlugOf(monthSlug)}`,
+      text: `${monthLabel(monthSlug)}のイベント`,
+    },
+  ];
 
   const jsonLd = buildEventJsonLd(event);
 
@@ -546,7 +573,8 @@ export default async function EventDetailPage({
                 Googleマップで開く ↗
               </a>
             </div>
-            <div className="overflow-hidden rounded-xl border border-border bg-card">
+            {/* isolate: 地図内部の高い z-index が上部メニューに重ならないよう閉じ込める */}
+            <div className="isolate overflow-hidden rounded-xl border border-border bg-card">
               <EventLocationMap
                 lat={event.lat}
                 lng={event.lng}
@@ -670,49 +698,22 @@ export default async function EventDetailPage({
         <AdminAffiliateForm eventId={event.id} current={event.affiliate_url} />
       )}
 
-      {related.length > 0 && (
+      {event.approved && (
         <>
           <Separator className="my-10" />
-          <section>
-            <h2 className="mb-4 text-lg font-semibold">
-              関連イベント
-              <span className="ml-2 text-xs font-normal text-muted-foreground">
-                同じ「{CATEGORY_LABELS[event.category]}」
-                {event.area && ` × ${event.area}優先`}
-              </span>
-            </h2>
-            <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-              {related.map((r) => (
-                <li key={r.id}>
-                  <Link href={`/events/${r.id}`} className="group block">
-                    <Card className="h-full overflow-hidden transition-shadow group-hover:shadow-md">
-                      <EventCover
-                        coverImageUrl={r.cover_image_url}
-                        title={r.title}
-                        category={r.category}
-                        hasFoodStalls={r.has_food_stalls}
-                        width={500}
-                        className="h-28 w-full"
-                      />
-                      <CardContent className="flex flex-col gap-1 p-3">
-                        <time className="text-xs text-muted-foreground">
-                          {formatEventDateTime(r.starts_at)}
-                        </time>
-                        <p className="line-clamp-2 text-sm font-medium leading-snug">
-                          {r.title}
-                        </p>
-                        {r.area && (
-                          <span className="text-xs text-muted-foreground">
-                            {r.area}
-                          </span>
-                        )}
-                      </CardContent>
-                    </Card>
-                  </Link>
-                </li>
-              ))}
-            </ul>
-          </section>
+          <div className="flex flex-col gap-10">
+            <RelatedEvents
+              heading={`ほかの${CATEGORY_LABELS[parentCategory]}のイベント`}
+              events={related.genre}
+            />
+            {event.area && (
+              <RelatedEvents
+                heading={`${areaLabel(event.area)}で行けるイベント`}
+                events={related.area}
+              />
+            )}
+            <LinkPills label="もっと探す" links={listLinks} />
+          </div>
         </>
       )}
 
